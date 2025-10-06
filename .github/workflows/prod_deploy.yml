@@ -106,7 +106,7 @@ jobs:
             uv.lock
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v6
         with:
           pyproject-file: "zdp_manage_dbt/pyproject.toml"
 
@@ -230,7 +230,7 @@ jobs:
             uv.lock
 
       - name: Setup uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v6
         with:
           pyproject-file: "zdp_manage_dbt/pyproject.toml"
 
