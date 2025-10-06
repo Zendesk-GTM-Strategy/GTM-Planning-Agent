@@ -1,0 +1,53 @@
+name: "Get feature DB name"
+description: "Gets the feature database name from the branch name"
+
+inputs:
+  branch_name:
+    description: "The name of the branch to extract the feature DB name from."
+    required: true
+  snowflake_account:
+    description: "The Snowflake account name to use for constructing the feature DB name."
+    required: true
+
+outputs:
+  feature_db_name:
+    description: "The name of the feature database derived from the branch name."
+    value: "${{ steps.feature_db_name.outputs.feature_db_name }}"
+  snowflake_account_type:
+    description: "The type of Snowflake account (staging or prod) based on the account name."
+    value: "${{ steps.feature_db_name.outputs.snowflake_account_type }}"
+
+# The regular expression below is designed with the assumption that the feature branch name follows the format: feature/<JIRA TICKET ID>.
+# Here, the JIRA ticket ID consists alphanumeric characters followed by some digits, with optional hyphen separator in between.
+# After digits, a set of characters are allowed: `-_/` and after that any character. It's addition check and we allow text description after JIRA ticket ID.
+# The hyphen in FEATURE_DB_NAME is removed, and it's converted to uppercase.
+
+runs:
+  using: "composite"
+  steps:
+    - shell: "bash"
+      id: "feature_db_name"
+      env:
+        SNOWFLAKE_ACCOUNT: "${{ inputs.snowflake_account }}"
+        INPUT_BRANCH_NAME: "${{ inputs.branch_name }}"
+      run: |-
+        if [[ "$(tr [:upper:] [:lower:] <<< $INPUT_BRANCH_NAME)" =~ feature/[a-z0-9]+-?[0-9]+([-_/]|$) ]]
+          then
+            TICKET_ID=$(echo "$INPUT_BRANCH_NAME" | grep -oPi '(?<=feature/)[a-zA-Z0-9]+-?[0-9]+(?=[-_/]|$)')
+            TICKET_ID=${TICKET_ID//-/}
+            FEATURE_DB_NAME="_FEATURE_${TICKET_ID}_CLOUD"
+            FEATURE_DB_NAME=$(echo "$FEATURE_DB_NAME" | tr '[:lower:]' '[:upper:]')
+            echo "feature_db_name=$FEATURE_DB_NAME" >> $GITHUB_OUTPUT
+          else
+            echo "Branch name: $INPUT_BRANCH_NAME is incorrect. Please check the naming convention: https://github.com/zendesk/zdp_dbt_template/wiki/Development-workflow"
+            echo "### ❌ Workflow failed due to incorrect branch name: \`$INPUT_BRANCH_NAME\`" >> $GITHUB_STEP_SUMMARY
+            echo "Please check the [naming convention](https://github.com/zendesk/zdp_dbt_template/wiki/Development-workflow)." >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
+
+          if [[ "${SNOWFLAKE_ACCOUNT,,}" == *staging* ]]; then
+            SNOWFLAKE_ACCOUNT_TYPE=staging
+          else
+            SNOWFLAKE_ACCOUNT_TYPE=prod
+          fi
+          echo "snowflake_account_type=$SNOWFLAKE_ACCOUNT_TYPE" >> $GITHUB_OUTPUT

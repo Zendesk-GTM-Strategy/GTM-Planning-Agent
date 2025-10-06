@@ -1,0 +1,14 @@
+name: Release
+
+on:
+  release:
+    types:
+    - released
+    - deleted
+
+jobs:
+  release:
+    name: Release
+    runs-on: [self-hosted,zendesk-stable]
+    steps:
+      - run: echo "Triggering another workflow, isolated by security reasons to avoid running CI on non-main branch releases"

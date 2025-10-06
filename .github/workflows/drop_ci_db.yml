@@ -1,0 +1,47 @@
+name: Drop CI Sandbox DB
+
+on:
+  pull_request:
+    types: [closed]
+
+jobs:
+  drop-ci-sandbox-db:
+    name: Drop CI Sandbox DB
+    runs-on: [ self-hosted, zendesk-stable ]
+    permissions:
+      id-token: write
+      contents: read
+
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ vars.DBT_SNOWFLAKE_ACCOUNT }}
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - id: get_snowflake_account_type
+        shell: bash
+        run: |
+          if [[ "${SNOWFLAKE_ACCOUNT,,}" == *staging* ]]; then
+            SNOWFLAKE_ACCOUNT_TYPE=staging
+          else
+            SNOWFLAKE_ACCOUNT_TYPE=prod
+          fi
+          echo "snowflake_account_type=$SNOWFLAKE_ACCOUNT_TYPE" >> $GITHUB_OUTPUT
+
+      - name: Configure ZDM Credentials
+        uses: ./.github/actions/load_credentials_from_aws_into_env
+        with:
+          aws_account_id: 397798512563
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+          parameter_name: "zdp.zdm.${{ steps.get_snowflake_account_type.outputs.snowflake_account_type }}_shared_sandboxes"
+
+      - name: Drop Sandbox
+        uses: ./.github/actions/drop_sandbox
+        with:
+          sandbox_name: ${{ format('_CI_CLOUD_{0}_{1}', vars.DBT_CLOUD_PROJECT_ID, github.event.pull_request.number) }}
+          snowflake_account_type: ${{ steps.get_snowflake_account_type.outputs.snowflake_account_type }}
+          zdm_token: ${{ env.ZDM_TOKEN }}
+          github_username: ${{ github.event.pull_request.user.login }}

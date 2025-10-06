@@ -1,0 +1,104 @@
+name: "Get Credentials into Environment"
+description: |
+  This actions gets the credentials from AWS SSM Paramter Store, and saves them as environment variables.
+
+inputs:
+  aws_account_id:
+    required: true
+  aws_region:
+    required: true
+  repository_name:
+    required: true
+  parameter_name:
+    required: true
+  snowflake_account:
+    required: false
+  label:
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: "Configure AWS credentials"
+      uses: "zendesk/configure-aws-credentials@v4"
+      with:
+        role-to-assume: "arn:aws:iam::${{ inputs.aws_account_id }}:role/github-action/${{ inputs.repository_name }}-ci-role-gha-assumerole"
+        aws-region: "${{ inputs.aws_region }}"
+
+    - name: "Prepare the parameter_name"
+      shell: "bash"
+      id: "parameter_name"
+      env:
+        snowflake_account: ${{ inputs.snowflake_account }}
+        parameter_name: ${{ inputs.parameter_name }}
+        parameter_label: ${{ inputs.label }}
+      run: |
+        if [ -n "$snowflake_account" ]; then
+          sf_account=$(echo "$snowflake_account" | tr '[:upper:]' '[:lower:]'| sed -e 's/zendesk-//')
+          full_parameter_name="/github/connections/zdp.$sf_account.$parameter_name"
+        else
+          full_parameter_name="/github/connections/$parameter_name"
+        fi
+
+        if [ -n "$parameter_label" ]; then
+          full_parameter_name="$full_parameter_name:$parameter_label"
+        fi
+
+        echo "full_parameter_name=$full_parameter_name" >> $GITHUB_OUTPUT
+
+    - name: "Installing dependencies"
+      shell: "bash"
+      run: |
+        if ! command -v jq &> /dev/null
+        then
+          echo "jq cannot be found. Installing"
+          apt install -y jq
+        fi
+
+        if ! command -v aws &> /dev/null
+        then
+          echo "AWS CLI could not be found. Installing"
+
+          if ! command -v unzip &> /dev/null
+          then
+            echo "unzip cannot be found. Installing"
+            apt install -y unzip
+          fi
+
+          if ! command -v curl &> /dev/null
+          then
+            echo "curl cannot be found. Installing"
+            apt install -y curl
+          fi
+
+          curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          unzip awscliv2.zip
+          ./aws/install
+        else
+          echo "AWS CLI is accessible"
+        fi
+
+    - name: "Get dbt credentials"
+      shell: "bash"
+      env:
+        parameter_name: ${{  steps.parameter_name.outputs.full_parameter_name }}
+      run: |-
+        aws ssm get-parameters --with-decryption --name "$parameter_name" --query "Parameters[0].Value" --output text > parameter.json
+        jq -r 'to_entries | .[] | [.key, .value] | @tsv' parameter.json | while IFS=$'\t' read -r key value; do
+          # Mask the value in logs
+          if [ ! "$key" = "DBT_BASE_URL" ]; then
+            echo "::add-mask::$value"
+          fi
+
+          if [[ "$key" == *"FILE"* ]]; then
+            # If key contains FILE, write to a file instead of environment variable
+            mkdir -p "/tmp/keys"
+            file_name=$(echo "$key" | tr '[:upper:]' '[:lower:]')
+            echo "Creating file $file_name for key: $key"
+            printf '%b' "$value" > "/tmp/keys/$file_name"
+          else
+            echo "$key=$value" >> $GITHUB_ENV
+          fi
+        done
+        rm -rf parameter.json

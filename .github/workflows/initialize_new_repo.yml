@@ -1,0 +1,437 @@
+name: Initialize new repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      CODEOWNER:
+        description: Codeowner for the repository
+        type: string
+        required: true
+        default: zendesk/zdp-dbt-write
+      DBT_SNOWFLAKE_DATABASE:
+        description: Snowflake database without prefix (such as PROD_). E.g. CLEANSED
+        type: choice
+        required: true
+        options:
+          - FORMATTED
+          - CLEANSED
+          - FOUNDATIONAL
+          - FUNCTIONAL
+          - PRESENTATION
+      PRODUCT_COST_TAG:
+        description: Product cost tag for the project
+        type: choice
+        required: true
+        options:
+          - ai-agents
+          - answer-bot
+          - ceo
+          - cfo
+          - chat
+          - cio
+          - core-services
+          - cpo
+          - customer experience
+          - dbt
+          - dev-ecosystem
+          - dev-platform
+          - eda
+          - engineering-productivity
+          - explore
+          - foundation
+          - globalization
+          - growth-monetization
+          - guide
+          - it-engineering
+          - machine-learning
+          - marketing
+          - mobile
+          - prod-dev
+          - professional-services
+          - reliability
+          - sales
+          - security
+          - sell
+          - solutions-consulting
+          - sunshine
+          - sunshine-conversations
+          - support
+          - talk
+          - unallocated
+          - qa
+          - wfm
+          - zdp
+      GITHUB_PAT:
+        description: GitHub PAT (zd-svc-zdp-dbt-admin token expected)
+        type: string
+        required: true
+
+env:
+  BASE_BRANCH: main
+  HEAD_BRANCH: initialize-repository
+
+
+jobs:
+  setup-template:
+    runs-on: [ self-hosted, zendesk-stable ]
+    steps:
+      - name: Mask Github PAT
+        id: mask_github_pat
+        run: |
+          GITHUB_PAT=$(jq -r '.inputs.GITHUB_PAT' $GITHUB_EVENT_PATH)
+          echo "::add-mask::$GITHUB_PAT"
+          echo "GITHUB_PAT=$GITHUB_PAT" >> $GITHUB_ENV
+
+      - name: Check out
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ env.BASE_BRANCH }}
+          token: ${{ env.GITHUB_PAT }}
+
+      - name: Modify files
+        shell: bash
+        env:
+          DBT_SNOWFLAKE_DATABASE: ${{ inputs.DBT_SNOWFLAKE_DATABASE }}
+          DBT_CLOUD_PROJECT_ID: ${{ vars.DBT_CLOUD_PROJECT_ID }}
+          CODEOWNER: ${{ inputs.CODEOWNER }}
+        run: |
+          echo "Editing example DBT projects"
+          repo_name="${GITHUB_REPOSITORY##*/}"
+          dbt_project_name="cloud_${repo_name#*_dbt_}"
+          sed -i "s/cloud_template/$dbt_project_name/g" dbt_project.yml
+          lower_case_database=$(echo "$DBT_SNOWFLAKE_DATABASE" | tr '[:upper:]' '[:lower:]')
+          sed -i "s/functional/$lower_case_database/g" dbt_project.yml
+          sed -i "s/70437463655459/$DBT_CLOUD_PROJECT_ID/g" dbt_project.yml
+
+          echo "Remove part of readme.md"
+          domain_name="${repo_name#*_dbt_}"
+          sed -i "s/ZDP Cloud DBT Template/ZDP Cloud DBT ${domain_name//_/ }/" README.md
+
+          rm -f .github/dependabot.yml
+
+          echo "Edit CODEOWNERS"
+          codeowners_file_path=".github/CODEOWNERS"
+          codeowners_with_at=$(echo $CODEOWNER | sed -E 's/([^ ]+)/@\1/g')
+          sed -i 's|@zendesk/zdp-dbt-write|'"${codeowners_with_at}"'|g' $codeowners_file_path
+
+          echo "Self-desctruction"
+          rm .github/workflows/initialize_new_repo.yml
+
+      - name: Add files back to repo
+        id: commit_changes
+        uses: zendesk/git-auto-commit-action@v5
+        with:
+          branch: ${{ env.HEAD_BRANCH }}
+          create_branch: true
+          skip_fetch: false
+          skip_checkout: false
+          commit_message: Initialize repository
+          commit_author: 'zd-svc-zdp-dbt-admin <zd-svc-zdp-dbt-admin@users.noreply.github.com>'
+          commit_user_name: 'zd-svc-zdp-dbt-admin'
+          commit_user_email: 'zd-svc-zdp-dbt-admin@users.noreply.github.com'
+          push_options: '--force'
+
+      - name: Create pull request
+        uses: actions/github-script@v8
+        if: steps.commit_changes.outputs.changes_detected == 'true'
+        with:
+          github-token: ${{ env.GITHUB_PAT }}
+          script: |
+            const {owner, repo} = context.repo;
+
+            const pulls = await github.rest.pulls.list({
+              owner: owner,
+              repo: repo,
+              head: `${owner}:${{ env.HEAD_BRANCH }}`,
+              base: 'main',
+              state: 'open',
+            });
+
+            let result;
+            if (pulls.data.length < 1) {
+              console.log(`New PR`)
+              result = await github.rest.pulls.create({
+                title: 'Initialize new DBT repository',
+                owner,
+                repo,
+                head: '${{ env.HEAD_BRANCH }}',
+                base: '${{ env.BASE_BRANCH }}',
+                body: [
+                  'This PR is auto-generated by CI (Run: [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})).',
+                  'It initializes new repository created from zdp_cloud_dbt_template. You can review the changes, and adjust them before meging.'
+                ].join('\n')
+              });
+            } else {
+              const existingPR = pulls.data[0];
+              console.log(`PR found: ${existingPR.number}`)
+              result = await github.rest.pulls.update({
+                owner: owner,
+                repo: repo,
+                state: 'open',
+                pull_number: existingPR.number,
+                body: existingPR.body,
+                });
+            }
+
+            core.summary.addLink('Initilize Template PR', result.data.html_url);
+            core.summary.write();
+
+
+  add-project-to-zig:
+    runs-on: [ self-hosted, zendesk-stable ]
+    needs:
+      - setup-template
+    env:
+      ZIG_REPO: zendesk/zendesk-identity-governance
+    steps:
+      - name: Mask Github PAT
+        id: mask_github_pat
+        run: |
+          GITHUB_PAT=$(jq -r '.inputs.GITHUB_PAT' $GITHUB_EVENT_PATH)
+          echo "::add-mask::$GITHUB_PAT"
+          echo "GITHUB_PAT=$GITHUB_PAT" >> $GITHUB_ENV
+
+      - name: Checkout ${{ env.ZIG_REPO }}
+        id: checkout_astro_repo
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.ZIG_REPO }}
+          path: ${{ env.ZIG_REPO }}
+          token: ${{ env.GITHUB_PAT }}
+
+      - name: Add project
+        shell: bash
+        run: |
+          file_path=${{ env.ZIG_REPO }}/data/repositories/zdp-dbt-admin/${{ github.event.repository.name }}.yaml
+          cat > $file_path <<EOF
+          type: repository
+          review_date: "$(date '+%Y-%m-%d')"
+          repository: https://github.com/${{ github.repository }}
+          owner: zdp-dbt-admin
+          additional_admins: []
+          outside_collaborators: []
+          EOF
+
+      - name: "Add files back to repo"
+        id: "commit_changes"
+        uses: "zendesk/git-auto-commit-action@v5"
+        with:
+          repository: "${{ env.ZIG_REPO }}"
+          branch: "add-repo-${{ github.event.repository.name }}"
+          create_branch: true
+          skip_fetch: false
+          skip_checkout: false
+          commit_message: "New project: ${{ github.event.repository.name }}"
+          commit_author: "zendesk-ops-ci <zendesk-ops-ci@users.noreply.github.com>"
+          commit_user_name: "zendesk-ops-ci"
+          commit_user_email: "zendesk-ops-ci@users.noreply.github.com"
+
+      - name: Create pull request
+        uses: actions/github-script@v8
+        if: steps.commit_changes.outputs.changes_detected == 'true'
+        with:
+          github-token: ${{ env.GITHUB_PAT }}
+          script: |
+            console.log(`New PR`)
+            const [owner, repo] = '${{ env.ZIG_REPO }}'.split('/')
+            const result = await github.rest.pulls.create({
+              title: 'Add new project: ${{ github.repository }}',
+              owner,
+              repo,
+              head: 'add-repo-${{ github.event.repository.name }}',
+              base: 'master',
+              body: [
+                'This PR is auto-generated by CI (Run: [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})).',
+                'Adding new repository to zdp-dbt-admin group'
+              ].join('\n')
+            });
+
+            core.summary.addLink('ZIG PR', result.data.html_url);
+            core.summary.write();
+
+  add-project-to-github-oidc-roles:
+    runs-on: [ self-hosted, zendesk-stable ]
+    needs:
+      - setup-template
+    env:
+      GITHUB_OIDC_ROLES_REPO: zendesk/github-oidc-roles
+    steps:
+      - name: Mask Github PAT
+        id: mask_github_pat
+        run: |
+          GITHUB_PAT=$(jq -r '.inputs.GITHUB_PAT' $GITHUB_EVENT_PATH)
+          echo "::add-mask::$GITHUB_PAT"
+          echo "GITHUB_PAT=$GITHUB_PAT" >> $GITHUB_ENV
+
+      - name: Checkout github-oidc-roles
+        id: checkout_github_oidc_roles
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.GITHUB_OIDC_ROLES_REPO }}
+          path: ${{ env.GITHUB_OIDC_ROLES_REPO }}
+          token: ${{ env.GITHUB_PAT }}
+          sparse-checkout: terraform/zendesk-zdp-production/variables.tf
+          sparse-checkout-cone-mode: false
+
+      - name: Add project
+        shell: bash
+        env:
+          NEW_REPO_NAME: ${{ github.event.repository.name }}
+          PRODUCTION: true
+        run: |
+          file_path=${{ env.GITHUB_OIDC_ROLES_REPO }}/terraform/zendesk-zdp-production/variables.tf
+          sed -i '/locals {/,/]/ s/^\(.*}\s*\)$/\1,/' "$file_path"
+          new_repo="\ \ \ \ {\n      repo_name  = \"$NEW_REPO_NAME\"\n      production = $PRODUCTION\n    }"
+          sed -i "/]/i $new_repo" "$file_path"
+
+      - name: "Add files back to repo"
+        id: "commit_changes"
+        uses: "zendesk/git-auto-commit-action@v5"
+        with:
+          repository: "${{ env.GITHUB_OIDC_ROLES_REPO }}"
+          branch: "add-repo-${{ github.event.repository.name }}-to-zdp-production"
+          create_branch: true
+          skip_fetch: false
+          skip_checkout: false
+          commit_message: "New ZDP project: ${{ github.event.repository.name }}"
+          commit_author: "zd-svc-zdp-dbt-admin <zd-svc-zdp-dbt-admin@users.noreply.github.com>"
+          commit_user_name: "zd-svc-zdp-dbt-admin"
+          commit_user_email: "zd-svc-zdp-dbt-admin@users.noreply.github.com"
+
+      - name: Create pull request
+        uses: actions/github-script@v8
+        if: steps.commit_changes.outputs.changes_detected == 'true'
+        with:
+          github-token: ${{ env.GITHUB_PAT }}
+          script: |
+            console.log(`New PR`)
+            const [owner, repo] = '${{ env.GITHUB_OIDC_ROLES_REPO }}'.split('/')
+            const result = await github.rest.pulls.create({
+              title: 'Add new project: ${{ github.repository }} to ZDP',
+              owner,
+              repo,
+              head: 'add-repo-${{ github.event.repository.name }}-to-zdp-production',
+              base: 'main',
+              body: [
+                '## Description',
+                'This PR adds new repository: ${{ github.event.repository.name }} to access ZDP secrets.',
+                '/cc @zendesk/secure'
+              ].join('\n')
+            });
+
+            core.summary.addLink('github-oidc-roles PR', result.data.html_url);
+            core.summary.write();
+
+
+  add-project-to-snow-cost:
+    runs-on: [ self-hosted, zendesk-stable ]
+    needs:
+      - setup-template
+    env:
+      SNOW_COST_REPO: zendesk/zdp_dbt_scd2_snowflake_cost
+    steps:
+      - name: Mask Github PAT
+        id: mask_github_pat
+        run: |
+          GITHUB_PAT=$(jq -r '.inputs.GITHUB_PAT' $GITHUB_EVENT_PATH)
+          echo "::add-mask::$GITHUB_PAT"
+          echo "GITHUB_PAT=$GITHUB_PAT" >> $GITHUB_ENV
+
+      - name: Checkout ${{ env.SNOW_COST_REPO }}
+        id: checkout_astro_repo
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SNOW_COST_REPO }}
+          path: ${{ env.SNOW_COST_REPO }}
+          token: ${{ env.GITHUB_PAT }}
+
+      - name: Add project
+        shell: bash
+        run: |
+          file_path=${{ env.SNOW_COST_REPO }}/src/seeds/dbt_project_tags.csv
+          repo_name="${{ github.event.repository.name }}"
+          dbt_project_name="cloud_${repo_name#*_dbt_}"
+          cost_tag="${{ inputs.PRODUCT_COST_TAG }}"
+
+          new_entry="$repo_name,$dbt_project_name,$cost_tag,,"
+          echo "Adding new project: $new_entry"
+          if ! grep -q "$repo_name" $file_path
+          then
+            sed -i "\$a\\$new_entry" $file_path
+          else
+            echo "Project already exists"
+            exit 1
+          fi
+
+      - name: "Add files back to repo"
+        id: "commit_changes"
+        uses: "zendesk/git-auto-commit-action@v5"
+        with:
+          repository: "${{ env.SNOW_COST_REPO }}"
+          branch: "add-repo-${{ github.event.repository.name }}"
+          create_branch: true
+          skip_fetch: false
+          skip_checkout: false
+          commit_message: "New project: ${{ github.event.repository.name }}"
+          commit_author: "zd-svc-zdp-dbt-admin <zd-svc-zdp-dbt-admin@users.noreply.github.com>"
+          commit_user_name: "zd-svc-zdp-dbt-admin"
+          commit_user_email: "zd-svc-zdp-dbt-admin@users.noreply.github.com"
+
+      - name: Create pull request
+        uses: actions/github-script@v8
+        if: steps.commit_changes.outputs.changes_detected == 'true'
+        with:
+          github-token: ${{ env.GITHUB_PAT }}
+          script: |
+            console.log(`New PR`)
+            const [owner, repo] = '${{ env.SNOW_COST_REPO }}'.split('/')
+            const result = await github.rest.pulls.create({
+              title: 'Add new project: ${{ github.repository }} to dbt_project_tags',
+              owner,
+              repo,
+              head: 'add-repo-${{ github.event.repository.name }}',
+              base: 'main',
+              body: [
+                'This PR is auto-generated by CI (Run: [${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})).',
+                'Adding new project to dbt_project_tags'
+              ].join('\n')
+            });
+
+            core.summary.addLink('Snowflake cost PR', result.data.html_url);
+            core.summary.write();
+
+  disable-this-workflow:
+    if: always()
+    runs-on: [self-hosted, zendesk-stable]
+    needs:
+      - setup-template
+      - add-project-to-github-oidc-roles
+
+    steps:
+      - name: Mask Github PAT
+        id: mask_github_pat
+        run: |
+          GITHUB_PAT=$(jq -r '.inputs.GITHUB_PAT' $GITHUB_EVENT_PATH)
+          echo "::add-mask::$GITHUB_PAT"
+          echo "GITHUB_PAT=$GITHUB_PAT" >> $GITHUB_ENV
+
+      - name: Disable this workflow
+        shell: bash
+        run: |
+          gh workflow disable -R $GITHUB_REPOSITORY "${{ github.workflow }}"
+        env:
+          GITHUB_TOKEN: ${{ env.GITHUB_PAT }}
+
+      - name: Remove zd-svc-zdp-dbt-admin from admins
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ env.GITHUB_PAT }}
+          script: |
+            const {owner, repo} = context.repo;
+
+            await github.rest.repos.addCollaborator({
+              owner: owner,
+              repo: repo,
+              username: "zd-svc-zdp-dbt-admin",
+              permission: "push",
+            });

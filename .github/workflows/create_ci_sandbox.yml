@@ -1,0 +1,142 @@
+name: Create CI Sandbox Database
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_call:
+    inputs:
+      pr_number:
+        required: true
+        type: string
+      pr_gh_owner:
+        required: true
+        type: string
+    outputs:
+      sandbox_name:
+        description: Name of the created sandbox
+        value: ${{ jobs.create-ci-sandbox-database.outputs.sandbox_name }}
+      sandbox_role:
+        description: Role of the created sandbox
+        value: ${{ jobs.create-ci-sandbox-database.outputs.sandbox_role }}
+
+jobs:
+  resolve-pr-details:
+    name: Resolve PR details
+    runs-on: [ self-hosted, zendesk-stable ]
+    if: (! inputs.pr_number) && (github.event.issue.pull_request && contains(github.event.comment.body, '/recreate_ci_sandbox'))
+
+    outputs:
+      pr_number: ${{ steps.resolve-pr-details.outputs.pr_number }}
+      pr_gh_owner: ${{ steps.resolve-pr-details.outputs.pr_gh_owner }}
+    steps:
+      - uses: actions/github-script@v8
+        id: resolve-pr-details
+        with:
+          script: |
+            const { data: pr } = await github.request(context.payload.issue.pull_request.url)
+            if (pr) {
+              pr_number = pr.number;
+              pr_gh_owner = pr.user.login;
+            } else {
+              core.setFailed('failed to find PR with url ' + context.payload.issue.pull_request.url)
+            }
+
+            console.log(`Triggered by ${context.eventName}, resolved: pr_number: ${pr_number}`);
+            core.setOutput('pr_number', pr_number);
+            core.setOutput('pr_gh_owner', pr_gh_owner);
+
+
+  create-ci-sandbox-database:
+    if: (always() && !failure() && !cancelled()) && ((github.event.issue.pull_request && contains(github.event.comment.body, '/recreate_ci_sandbox')) || inputs.pr_number)
+    runs-on: [self-hosted,zendesk-stable]
+    permissions:
+      id-token: write
+      contents: read
+      issues: write
+      pull-requests: write
+    timeout-minutes: 12
+    needs:
+      - resolve-pr-details
+    outputs:
+      sandbox_name: ${{ env.SANDBOX_NAME }}
+      sandbox_role: ${{ env.SANDBOX_ROLE }}
+    env:
+      SANDBOX_NAME: ${{ format('_CI_CLOUD_{0}_{1}', vars.DBT_CLOUD_PROJECT_ID, inputs.pr_number || needs.resolve-pr-details.outputs.pr_number) }}
+      SANDBOX_ROLE: ${{ format('_CI_CLOUD_{0}_{1}_ROLE', vars.DBT_CLOUD_PROJECT_ID, inputs.pr_number || needs.resolve-pr-details.outputs.pr_number) }}
+      SANDBOX_GH_OWNER: ${{ needs.resolve-pr-details.outputs.pr_gh_owner || inputs.pr_gh_owner }}
+      SNOWFLAKE_ACCOUNT: ${{ vars.DBT_SNOWFLAKE_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+
+      - id: get_snowflake_account_type
+        shell: bash
+        run: |
+          if [[ "${SNOWFLAKE_ACCOUNT,,}" == *staging* ]]; then
+            SNOWFLAKE_ACCOUNT_TYPE=staging
+          else
+            SNOWFLAKE_ACCOUNT_TYPE=prod
+          fi
+          echo "snowflake_account_type=$SNOWFLAKE_ACCOUNT_TYPE" >> $GITHUB_OUTPUT
+
+      - name: Configure ZDM Credentials
+        uses: ./.github/actions/load_credentials_from_aws_into_env
+        with:
+          aws_account_id: 397798512563
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+          parameter_name: "zdp.zdm.${{ steps.get_snowflake_account_type.outputs.snowflake_account_type }}_shared_sandboxes"
+
+      - name: Drop Sandbox
+        uses: ./.github/actions/drop_sandbox
+        if: github.event.issue.pull_request && contains(github.event.comment.body, '/recreate_ci_sandbox')
+        continue-on-error: true
+        with:
+          sandbox_name: ${{ env.SANDBOX_NAME }}
+          snowflake_account_type: ${{ steps.get_snowflake_account_type.outputs.snowflake_account_type }}
+          zdm_token: ${{ env.ZDM_TOKEN }}
+          github_username: ${{ env.SANDBOX_GH_OWNER }}
+
+      - name: Create sandbox for CI
+        id: create-sandbox
+        uses: ./.github/actions/create_sandbox
+        with:
+          SANDBOX_NAME: ${{ env.SANDBOX_NAME }}
+          snowflake_account_type: ${{ steps.get_snowflake_account_type.outputs.snowflake_account_type }}
+          snowflake_account: ${{ env.SNOWFLAKE_ACCOUNT }}
+          zdm_token: ${{ env.ZDM_TOKEN }}
+          github_username: ${{ env.SANDBOX_GH_OWNER }}
+          sandbox_type: "ci"
+
+      - name: Notify about sandbox creation
+        if: github.event.issue.pull_request && contains(github.event.comment.body, '/recreate_ci_sandbox')
+        uses: actions/github-script@v8
+        continue-on-error: true
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const success_status = '$\\color{green}{\\textbf{success}}$ :white_check_mark:';
+            const failure_status = '$\\color{red}{\\textbf{failure}}$ :x:';
+            const warning_status = '$\\color{red}{\\textbf{failure}}$ :x:';
+            var job_status = warning_status;
+
+            if ('${{ job.status }}' == 'success') {
+              job_status = success_status;
+            } else if ('${{ job.status }}' == 'failure') {
+              job_status = failure_status;
+            }
+
+            const output = `#### CI Sandbox creation - ${job_status}
+
+            [View details](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+
+            *Pusher: @${{ github.actor }}, Action: \`${{ github.event_name }}\`, Workflow: \`${{ github.workflow }}\`*`;
+
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: output
+            })

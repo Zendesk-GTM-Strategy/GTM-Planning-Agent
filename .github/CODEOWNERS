@@ -1,0 +1,8 @@
+# This is a codeonwers file. https://help.github.com/en/github/creating-cloning-and-archiving-repositories/about-code-owners
+* @zendesk/zdp-dbt-write
+
+# Require code review from the admin team
+/.github/ @zendesk/zdp-dbt-admin
+/.yamlfix.toml @zendesk/zdp-dbt-admin
+/.sqlfluff @zendesk/zdp-dbt-admin
+/.sqlfluffignore @zendesk/zdp-dbt-admin

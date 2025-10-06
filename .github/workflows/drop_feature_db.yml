@@ -1,0 +1,42 @@
+name: Drop Feature DB
+
+on:
+  delete:
+
+jobs:
+  drop-feature-db:
+    if: ${{ github.ref_type == 'branch' }}
+    name: Drop Feature DB
+    runs-on: [ self-hosted, zendesk-stable ]
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ vars.DBT_SNOWFLAKE_ACCOUNT }}
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.master_branch }}
+
+      - name: Feature DB Name
+        id: feature_db_name
+        uses: ./.github/actions/get_feature_db_name
+        with:
+          branch_name: ${{ github.event.ref }}
+          snowflake_account: ${{ env.SNOWFLAKE_ACCOUNT }}
+
+      - name: Configure ZDM Credentials
+        uses: ./.github/actions/load_credentials_from_aws_into_env
+        with:
+          aws_account_id: 397798512563
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+          parameter_name: "zdp.zdm.${{ steps.feature_db_name.outputs.snowflake_account_type }}_shared_sandboxes"
+
+      - name: Drop Sandbox
+        uses: ./.github/actions/drop_sandbox
+        with:
+          sandbox_name: ${{ steps.feature_db_name.outputs.feature_db_name }}
+          snowflake_account_type: ${{ steps.feature_db_name.outputs.snowflake_account_type }}
+          zdm_token: ${{ env.ZDM_TOKEN }}

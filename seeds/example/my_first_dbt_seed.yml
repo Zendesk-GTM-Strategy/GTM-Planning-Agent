@@ -1,0 +1,7 @@
+version: 2
+
+seeds:
+  - name: "my_first_dbt_seed"
+    config:
+      schema: "delme"
+      tags: ["dbt:template"]

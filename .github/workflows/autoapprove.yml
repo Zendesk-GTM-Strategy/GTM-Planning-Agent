@@ -1,0 +1,38 @@
+# This action exists because we allow zendesk-ops-ci and github-actions write access to our repos.
+
+name: Auto approve
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+jobs:
+  approve:
+    name: Auto approve
+    runs-on: [ self-hosted, zendesk-stable ]
+    if: github.event.review.user.login != 'zendesk-ops-ci' && github.event.review.state == 'APPROVED'
+    steps:
+    - name: Approve PR as zendesk-ops-ci
+      uses: actions/github-script@v8
+      if: github.event.pull_request.user.login != 'zendesk-ops-ci'
+      with:
+        script: |
+          await github.rest.pulls.createReview({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            pull_number: context.payload.pull_request.number,
+            event: 'APPROVE',
+          });
+        github-token: ${{ secrets.ORG_GITHUB_TOKEN }}
+
+    - name: Approve PR as github-actions[bot]
+      uses: actions/github-script@v8
+      if: github.event.pull_request.user.login != 'github-actions[bot]'
+      with:
+        script: |
+          await github.rest.pulls.createReview({
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            pull_number: context.payload.pull_request.number,
+            event: 'APPROVE',
+          });

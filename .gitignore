@@ -1,0 +1,19 @@
+# dotenv
+.env
+
+# MAC STUFF
+.DS_Store
+
+package-lock.yml
+
+# dbt
+target/
+dbt_packages/
+logs/
+
+#astronomer
+dags/astro/*
+!dags/astro/.gitkeep
+
+# Python stuff
+.venv

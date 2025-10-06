@@ -1,0 +1,7 @@
+scripts/
+target/
+dbt_packages/
+logs/
+macros/
+analyses/
+tests/

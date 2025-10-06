@@ -1,0 +1,418 @@
+name: dbt Run
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+  issue_comment:
+    types: [created]
+
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.pull_request.url || github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZDP_MANAGE_DBT_VERSION: "2025.09.1"
+
+jobs:
+  resolve-git-branch-name:
+    name: Resolve git branch name
+    runs-on: [ self-hosted, zendesk-stable ]
+    if: always() && (github.event.issue.pull_request && contains(github.event.comment.body, '/dbt_run')) || (github.event_name == 'pull_request')
+    outputs:
+      branch_name: ${{ steps.resolve-git-branch.outputs.head_ref }}
+      pr_number: ${{ steps.resolve-git-branch.outputs.pr_number }}
+      sha: ${{ steps.resolve-git-branch.outputs.head_sha }}
+      gh_pr_owner: ${{ steps.resolve-git-branch.outputs.gh_pr_owner }}
+      full_refresh_flag: ${{ steps.resolve-git-branch.outputs.full_refresh_flag }}
+      dry_run_flag: ${{ steps.resolve-git-branch.outputs.dry_run_flag }}
+      dbt_project_any_changed: ${{ steps.changed-files.outputs.dbt_project_any_modified }}
+      sandbox_db_name: ${{ steps.resolve-git-branch.outputs.sandbox_db_name }}
+      sandbox_db_role: ${{ steps.resolve-git-branch.outputs.sandbox_db_role }}
+    env:
+      DBT_CLOUD_PROJECT_ID: ${{ vars.DBT_CLOUD_PROJECT_ID }}
+    steps:
+      - uses: actions/github-script@v8
+        id: resolve-git-branch
+        with:
+          script: |
+            var { pr_number, ref, sha } = context;
+            var pr_labels = [];
+            var gh_pr_owner;
+            if (context.eventName == 'issue_comment') {
+              // workflow is triggered by a comment on a PR, `context.ref` and `context.sha` point to main branch, need to look for branch related to the PR by different way
+              const { data: pr } = await github.request(context.payload.issue.pull_request.url)
+              if (pr) {
+                pr_number = pr.number;
+                ref = pr.head.ref;
+                sha = pr.head.sha;
+                pr_labels = pr.labels.map(label => label.name);
+                gh_pr_owner = pr.user.login;
+              } else {
+                core.setFailed('failed to find PR with url ' + context.payload.issue.pull_request.url)
+              }
+            }
+            else {
+              // When triggered via pull request event, the ref looks like this: `refs/pull/<pr_number>/merge`
+              pr_number = ref.replace(/^refs\/pull\//g, '').replace(/\/merge$/g, '');
+              ref = context.payload.pull_request.head.ref;
+              gh_pr_owner = context.payload.pull_request.user.login;
+              pr_labels = context.payload.pull_request.labels.map(label => label.name);
+            }
+            ref = ref.replace(/^refs\/heads\//g, '');
+            const full_refresh_flag = pr_labels.includes("DBT Full Refresh");
+            const dry_run_flag = pr_labels.includes("DBT Dry Run");
+
+            console.log(`Triggered by ${context.eventName}, resolved: pr_number: ${pr_number}, ref: ${ref}, sha: ${sha}, full_refresh_flag: ${full_refresh_flag}`);
+            core.setOutput('pr_number', pr_number)
+            core.setOutput('head_ref', ref)
+            core.setOutput('head_sha', sha)
+            core.setOutput('full_refresh_flag', full_refresh_flag)
+            core.setOutput('dry_run_flag', dry_run_flag)
+            core.setOutput('gh_pr_owner', gh_pr_owner)
+            core.setOutput('sandbox_db_name', `_CI_CLOUD_${process.env.DBT_CLOUD_PROJECT_ID}_${pr_number}`)
+            core.setOutput('sandbox_db_role', `_CI_CLOUD_${process.env.DBT_CLOUD_PROJECT_ID}_${pr_number}_ROLE`)
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.resolve-git-branch.outputs.head_ref }}
+
+      - name: Get all changed files
+        id: changed-files
+        uses: tj-actions/changed-files@v46
+        with:
+          files_yaml: |
+            dbt_project:
+              - '**'
+              - '!**/.github/**'
+              - '!**/README.md'
+
+      - name: List changed files in directory
+        if: ${{ steps.changed-files.outputs.dbt_project_any_modified }} == 'true'
+        run: echo "${{ steps.changed-files.outputs.dbt_project_all_modified_files }}"
+
+  create-ci-sandbox-database:
+    uses: ./.github/workflows/create_ci_sandbox.yml
+    needs:
+      - resolve-git-branch-name
+    secrets: inherit
+    permissions:
+      id-token: write
+      contents: read
+      issues: write
+      pull-requests: write
+    with:
+      pr_number: ${{ needs.resolve-git-branch-name.outputs.pr_number }}
+      pr_gh_owner: ${{ needs.resolve-git-branch-name.outputs.gh_pr_owner }}
+
+  dbt-run:
+    if: |
+        (always() && !failure() && !cancelled()) &&
+        ((github.event.issue.pull_request && contains(github.event.comment.body, '/dbt_run')) ||
+        ((github.event_name == 'pull_request') && (needs.resolve-git-branch-name.outputs.dbt_project_any_changed == 'true')))
+    runs-on: [self-hosted,zendesk-stable]
+    needs:
+      - resolve-git-branch-name
+      - create-ci-sandbox-database
+    permissions: write-all
+
+    env:
+      CI_SNOWFLAKE_DATABASE: ${{ needs.resolve-git-branch-name.outputs.sandbox_db_name }}
+      SNOWFLAKE_ROLE: ${{ needs.resolve-git-branch-name.outputs.sandbox_db_role }}
+      SNOWFLAKE_ACCOUNT: ${{ vars.DBT_SNOWFLAKE_ACCOUNT }}
+      AWS_ACCOUNT_ID: 397798512563
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Get DBT Admin Git Token
+        uses: ./.github/actions/load_dbt_admin_git_token
+        with:
+          aws_account_id: ${{ env.AWS_ACCOUNT_ID }}
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+
+      - name: Configure DBT Cloud API Credentials
+        uses: ./.github/actions/load_credentials_from_aws_into_env
+        with:
+          aws_account_id: ${{ env.AWS_ACCOUNT_ID }}
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+          parameter_name: "zdp.dbt_cloud_api"
+
+      - uses: actions/checkout@v5
+        name: Checkout uv.lock
+        with:
+          repository: zendesk/zdp_manage_dbt
+          ref: ${{ env.ZDP_MANAGE_DBT_VERSION }}
+          path: zdp_manage_dbt
+          token: ${{ env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN }}
+          sparse-checkout:
+            uv.lock
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          pyproject-file: "zdp_manage_dbt/pyproject.toml"
+
+      - name: Install package zdp_manage_dbt
+        env:
+          ZDP_MANAGE_DBT_VERSION: ${{ env.ZDP_MANAGE_DBT_VERSION }}
+        run: |
+          uv tool install "git+https://${{env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN}}@github.com/zendesk/zdp_manage_dbt@${ZDP_MANAGE_DBT_VERSION}"
+
+      - name: dbt run
+        uses: mathiasvr/command-output@v2.0.0
+        id: dbt-run
+        env:
+          ACCOUNT_ID: ${{ vars.DBT_CLOUD_ACCOUNT_ID }}
+          PROJECT_ID: ${{ vars.DBT_CLOUD_PROJECT_ID }}
+          GITHUB_PR_ID: ${{ needs.resolve-git-branch-name.outputs.pr_number }}
+          BRANCH_NAME: ${{ needs.resolve-git-branch-name.outputs.branch_name }}
+          DBT_ENV_NAME: ci
+          DBT_ENV_DEPLOYMENT_TYPE: production
+          JOB_NAME: ${{ needs.resolve-git-branch-name.outputs.full_refresh_flag == 'true' && 'ci_dbt_run_full_refresh' || 'ci_dbt_run_default' }}
+          JOB_CAUSE: "triggered by CI"
+          PYTHONUNBUFFERED: 1
+        with:
+          run: |
+            zdp-dbt-cloud run-job \
+              --account-id "$ACCOUNT_ID" \
+              --project-id "$PROJECT_ID" \
+              --job-name "$JOB_NAME" \
+              --github-pr-id "$GITHUB_PR_ID" \
+              --branch-name "$BRANCH_NAME" \
+              --job-cause "$JOB_CAUSE" \
+              --env-name "$DBT_ENV_NAME"
+
+      - name: dbt project-evaluator
+        uses: mathiasvr/command-output@v2.0.0
+        id: dbt-project-evaluator
+        env:
+          ACCOUNT_ID: ${{ vars.DBT_CLOUD_ACCOUNT_ID }}
+          PROJECT_ID: ${{ vars.DBT_CLOUD_PROJECT_ID }}
+          GITHUB_PR_ID: ${{ needs.resolve-git-branch-name.outputs.pr_number }}
+          BRANCH_NAME: ${{ needs.resolve-git-branch-name.outputs.branch_name }}
+          DBT_ENV_NAME: ci
+          DBT_ENV_DEPLOYMENT_TYPE: production
+          JOB_NAME: "ci_project_evaluator"
+          JOB_CAUSE: "triggered by CI"
+          PYTHONUNBUFFERED: 1
+        with:
+          run: |
+            zdp-dbt-cloud run-job \
+              --account-id "$ACCOUNT_ID" \
+              --project-id "$PROJECT_ID" \
+              --job-name "$JOB_NAME" \
+              --github-pr-id "$GITHUB_PR_ID" \
+              --branch-name "$BRANCH_NAME" \
+              --job-cause "$JOB_CAUSE" \
+              --env-name "$DBT_ENV_NAME"
+
+      - name: Configure Snowflake Credentials
+        if: failure() || cancelled()
+        uses: ./.github/actions/load_credentials_from_aws_into_env
+        with:
+          aws_account_id: ${{ env.AWS_ACCOUNT_ID }}
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+          parameter_name: "ci_cloud_dbt_role"
+          snowflake_account: ${{ env.SNOWFLAKE_ACCOUNT }}
+          label: "keypair_auth"
+
+      - name: Install snow cli
+        if: failure() || cancelled()
+        uses: ./.github/actions/install_snow_cli
+
+      - name: Clean CI DB
+        uses: mathiasvr/command-output@v2.0.0
+        id: clean-ci-database
+        if: failure() || cancelled()
+        env:
+          CI_SNOWFLAKE_DATABASE: ${{ env.CI_SNOWFLAKE_DATABASE }}
+          SNOWFLAKE_ROLE: ${{ needs.resolve-git-branch-name.outputs.sandbox_db_role }}
+          SNOWFLAKE_USER: ${{ env.SNOWFLAKE_USER }}
+          SNOWFLAKE_WAREHOUSE: ${{ env.SNOWFLAKE_WAREHOUSE }}
+          SNOWFLAKE_AUTHENTICATOR: SNOWFLAKE_JWT
+          PRIVATE_KEY_PASSPHRASE: ${{ env.SNOWFLAKE_PASSPHRASE }}
+          SNOWFLAKE_PRIVATE_KEY_PATH: "/tmp/keys/snowflake_private_file_key"
+        with:
+          run: |
+            # Get list of schemas in the database
+            SCHEMAS=$(snow object list schema --in database ${{ env.CI_SNOWFLAKE_DATABASE }} --format json -x | \
+             jq -r '.[] | select([.name] | inside(["INFORMATION_SCHEMA", "ZSM_INTERNAL", "PUBLIC"]) | not) | ("\"" + .database_name + "\".\"" + .name + "\"")')
+
+            # Drop each schema
+            if [ -n "$SCHEMAS" ]; then
+              for SCHEMA in $SCHEMAS; do
+                # Check if database name starts with _CI
+                if [[ ! "$SCHEMA" == \"_CI_* ]]; then
+                  echo "ERROR: Safety check failed. Database name must start with '_CI'. Database and schema name: $SCHEMA"
+                  exit 1
+                fi
+                snow sql -x  -q "DROP SCHEMA IF EXISTS $SCHEMA CASCADE"
+              done
+            else
+              echo "No schemas found in database ${{ env.CI_SNOWFLAKE_DATABASE }}"
+            fi
+
+            rm -rdf "$SNOWFLAKE_PRIVATE_KEY_PATH"
+
+      - name: Cleanup credentials
+        if: failure() || cancelled()
+        env:
+          SNOWFLAKE_PRIVATE_KEY_PATH: "/tmp/keys/snowflake_private_file_key"
+        run: |
+          rm -f "$SNOWFLAKE_PRIVATE_KEY_PATH"
+
+      - name: Cancel running job in case, the job is cancelled
+        if: cancelled() && steps.dbt-run.outcome == 'cancelled'
+        env:
+          ACCOUNT_ID: ${{ vars.DBT_CLOUD_ACCOUNT_ID }}
+          RUN_ID: ${{ steps.dbt-run.outputs.DBT_CLOUD_RUN_ID }}
+          PYTHONUNBUFFERED: 1
+        run: |
+          zdp-dbt-cloud cancel-job --account-id "$ACCOUNT_ID" --run-id "$RUN_ID"
+
+      - name: Logs from dbt project evaluator execution
+        uses: mathiasvr/command-output@v2.0.0
+        id: logs-dbt-project-evaluator
+        env:
+          ACCOUNT_ID: ${{ vars.DBT_CLOUD_ACCOUNT_ID }}
+          RUN_ID: ${{ steps.dbt-project-evaluator.outputs.DBT_CLOUD_RUN_ID }}
+          PYTHONUNBUFFERED: 1
+        with:
+          run: |
+            sleep 2 # To make sure the logs are available
+            zdp-dbt-cloud run-logs \
+              --account-id "$ACCOUNT_ID" \
+              --run-id "$RUN_ID"
+
+      - name: Present back message to PR
+        if: always()
+        uses: actions/github-script@v8
+        env:
+          DBT_RUN_OUTPUT: ${{ steps.dbt-run.outputs.stdout || steps.dbt-run.outputs.stderr }}
+          DBT_PROJECT_EVALUATOR_OUTPUT: ${{ steps.logs-dbt-project-evaluator.outputs.stdout || steps.logs-dbt-project-evaluator.outputs.stderr }}
+          DBT_CLOUD_RUN_ID: ${{ steps.dbt-run.outputs.DBT_CLOUD_RUN_ID }}
+          DBT_CLOUD_RUN_URL: ${{ steps.dbt-run.outputs.DBT_CLOUD_RUN_URL }}
+          DBT_CLOUD_PROJECT_EVALUATOR_RUN_ID: ${{ steps.dbt-project-evaluator.outputs.DBT_CLOUD_RUN_ID }}
+          DBT_CLOUD_PROJECT_EVALUATOR_RUN_URL: ${{ steps.dbt-project-evaluator.outputs.DBT_CLOUD_RUN_URL }}
+        with:
+          github-token: ${{secrets.GITHUB_TOKEN}}
+          script: |
+            const success_status = '$\\color{green}{\\textbf{success}}$ :white_check_mark:';
+            const failure_status = '$\\color{red}{\\textbf{failure}}$ :x:';
+            const warning_status = '$\\color{yellow}{\\textbf{warning}}$ :warning:';
+            var job_status = warning_status;
+
+            if ('${{ job.status }}' == 'success') {
+              job_status = success_status;
+            } else if ('${{ job.status }}' == 'failure') {
+              job_status = failure_status;
+            }
+
+            function cleanProjectEvaluatorLogs(logText) {
+              const lines = logText
+              .split('\n')
+              .filter(line => !line.match(/^\s*\d{2}/))
+
+              const output = [];
+              let inTable = false;
+
+              for (let i = 0; i < lines.length; i++) {
+              const line = lines[i];
+              const isHeader = /^-- dbt_project_evaluator\./.test(line);
+              const isTable = /^\|/.test(line);
+
+              // Section headers: blank line above if needed, always blank line after
+              if (isHeader) {
+                  if (output.length > 0 && output[output.length - 1].trim() !== '') {
+                  output.push('');
+                  }
+                  new_line = line.replace(/^--/, '####').replace('--', '');
+                  output.push(new_line);
+                  output.push('');
+                  inTable = false;
+                  continue;
+              }
+              // Table block handling
+              if (isTable) {
+                  if (!inTable) {
+                  if (output.length > 0 && output[output.length - 1].trim() !== '') {
+                      output.push('');
+                  }
+                  inTable = true;
+                  }
+                  output.push(line);
+
+                  // End of table block
+                  const nextLine = lines[i + 1] ?? '';
+                  if (!/^\|/.test(nextLine)) {
+                  output.push('');
+                  inTable = false;
+                  }
+                  continue;
+              }
+
+              inTable = false;
+              }
+              return output.join('\n');
+            }
+
+            const dbt_project_evaluator_logs = process.env.DBT_PROJECT_EVALUATOR_OUTPUT;
+            const cleaned_dbt_project_evaluator_logs = cleanProjectEvaluatorLogs(dbt_project_evaluator_logs);
+
+            var project_evaluator_status = warning_status;
+            project_evaluator_outcome = '${{ steps.dbt-project-evaluator.outcome }}'
+            if (project_evaluator_outcome == 'success') {
+              if (cleaned_dbt_project_evaluator_logs.includes('is_empty_fct_hard_coded_references_')) {
+                project_evaluator_status = failure_status;
+                core.setFailed('DBT Project Evaluator failed due to hard coded references');
+              } else if (dbt_project_evaluator_logs.includes('warn')) {
+                project_evaluator_status = warning_status;
+              } else {
+                project_evaluator_status = success_status;
+             }
+            } else if (project_evaluator_outcome == 'failure') {
+              project_evaluator_status = failure_status;
+            }
+
+            const output = `#### DBT Run Output - ${job_status}
+
+            <details><summary>show details</summary>
+
+              \`\`\`\n
+              ${process.env.DBT_RUN_OUTPUT}
+              \`\`\`
+
+            </details>
+
+            **The DBT job executed in the DBT Cloud with run id: [${process.env.DBT_CLOUD_RUN_ID}](${process.env.DBT_CLOUD_RUN_URL})**
+
+            #### DBT Project Evaluator - ${project_evaluator_status}
+
+            <details><summary>show details</summary>
+
+              ${cleaned_dbt_project_evaluator_logs}
+
+            </details>
+
+            **The DBT job executed in the DBT Cloud with run id: [${process.env.DBT_CLOUD_PROJECT_EVALUATOR_RUN_ID}](${process.env.DBT_CLOUD_PROJECT_EVALUATOR_RUN_URL})**
+
+            [List of rules for package evaluator](https://dbt-labs.github.io/dbt-project-evaluator/latest/rules/)
+
+            *Pusher: @${{ github.actor }}, Action: \`${{ github.event_name }}\`, Workflow: \`${{ github.workflow }}\`*`;
+
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: output
+            })

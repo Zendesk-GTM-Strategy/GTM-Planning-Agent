@@ -1,0 +1,9 @@
+snapshots:
+  - name: "my_first_dbt_snapshot"
+    relation: "ref('my_second_dbt_model')"
+    config:
+      database: "functional"
+      schema: "delme"
+      strategy: "timestamp"
+      unique_key: "id"
+      updated_at: "updated_at"

@@ -1,0 +1,405 @@
+name: Production deployment
+
+on:
+  workflow_run:
+    workflows:
+      - Release
+    types:
+      - completed
+
+  workflow_call:
+    inputs:
+      is_dbt_core_repo:
+        description: To distinguish workflow_call from regular run
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  ZDP_MANAGE_DBT_VERSION: 2025.07-v1
+
+jobs:
+  check-release:
+    name: Check release
+    runs-on: [self-hosted, zendesk-stable]
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    outputs:
+      release_tag: ${{ steps.check_release.outputs.release_tag }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check Release
+        uses: actions/github-script@v8
+        id: check_release
+        with:
+          script: |
+            // Get the latest release
+            const { data : release } = await github.rest.repos.getLatestRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+            });
+
+            // Check if the release is not a draft
+            if (release.draft) {
+              console.log(`The release ${release.name} is a draft.`);
+              core.setFailed(`The release for tag ${release.name} is a draft.`)
+            }
+
+            // Check if the release was created from the main branch
+            console.log(`The target branch for the release is: ${release.target_commitish}`);
+
+            if (release.target_commitish !== '${{ github.event.repository.default_branch }}') {
+              console.log(`The release ${release.name} was not created from the ${{ github.event.repository.default_branch }} branch.`);
+              core.setFailed(`The release ${release.name} was not created from the ${{ github.event.repository.default_branch }} branch.`)
+            }
+
+            console.log(`The release ${release.name} is valid`);
+            core.setOutput('release_tag', release.tag_name);
+
+  deploy_to_dbt_cloud:
+    name: Deploy to production environment in DBT Cloud
+    runs-on: [self-hosted, zendesk-stable]
+    needs: [check-release]
+
+    permissions:
+      id-token: write
+      contents: write
+
+    environment:
+      name: production
+      url: ${{ steps.update_prod_env.outputs.DBT_CLOUD_ENV_URL }}
+
+    steps:
+      - name: Get DBT Admin Git Token
+        uses: zendesk/zdp_cloud_dbt_template/.github/actions/load_dbt_admin_git_token@main
+        with:
+          aws_account_id: 265144930961
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+
+      - uses: actions/checkout@v5
+        name: Checkout the latest release
+        with:
+          ref: ${{ needs.check-release.outputs.release_tag }}
+
+      - name: Configure DBT Cloud API Credentials
+        uses: zendesk/zdp_cloud_dbt_template/.github/actions/load_credentials_from_aws_into_env@main
+        with:
+          aws_account_id: 265144930961 # AWS Production account ID
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+          parameter_name: "zdp.dbt_cloud_api"
+
+      - uses: actions/checkout@v5
+        name: Checkout uv.lock
+        with:
+          repository: zendesk/zdp_manage_dbt
+          ref: ${{ env.ZDP_MANAGE_DBT_VERSION }}
+          path: zdp_manage_dbt
+          token: ${{ env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN }}
+          sparse-checkout:
+            uv.lock
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          pyproject-file: "zdp_manage_dbt/pyproject.toml"
+
+      - name: Install package zdp_manage_dbt
+        env:
+          ZDP_MANAGE_DBT_VERSION: ${{ env.ZDP_MANAGE_DBT_VERSION }}
+        run: |
+          uv tool install "git+https://${{env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN}}@github.com/zendesk/zdp_manage_dbt@${ZDP_MANAGE_DBT_VERSION}"
+
+      - name: Update the DBT Cloud production environment
+        if: ${{ inputs.is_dbt_core_repo }}
+        uses: mathiasvr/command-output@v2.0.0
+        id: update_packages
+        env:
+          PYTHONUNBUFFERED: 1
+        with:
+          run: |
+            zdp-dbt-cloud alter-packages-for-dbt-cloud --packages-dir src/ --suffix dbt-cloud
+            # We need to fix the yaml file before committing it, but we shouldn't fail if it's not valid
+            uvx yamlfix -c .yamlfix.toml src/packages.y*ml || true
+            uvx yamlfix -c .yamlfix.toml src/dependencies.y*ml || true
+
+      - name: Create new tag
+        id: create_tag
+        if: ${{ inputs.is_dbt_core_repo }}
+        shell: bash
+        env:
+          USER: zd-svc-zdp-dbt-admin
+          EMAIL: zd-svc-zdp-dbt-admin@zendesk.com
+        run: |
+          git add src/packages.y*ml || true
+          git add src/dependencies.y*ml || true
+          git commit --allow-empty -m "Update packages for dbt cloud"
+          new_tag_name="${{ needs.check-release.outputs.release_tag }}-dbt-cloud"
+          # Delete the tag if it already exists
+          git push origin ":refs/tags/$new_tag_name" || true
+
+          git tag -f -a "$new_tag_name" -m "Release ${{ needs.check-release.outputs.release_tag }}"
+          git push -f origin "$new_tag_name"
+          echo "tag_name=$new_tag_name" >> "$GITHUB_OUTPUT"
+
+      - name: Update the DBT Cloud production environment
+        id: update_prod_env
+        env:
+          ACCOUNT_ID: ${{ vars.DBT_CLOUD_ACCOUNT_ID }}
+          PROJECT_ID: ${{ vars.DBT_CLOUD_PROJECT_ID }}
+          RELEASE_TAG: ${{ steps.create_tag.outputs.tag_name || needs.check-release.outputs.release_tag }}
+          DBT_ENV_NAME: prod
+          DBT_ENV_DEPLOYMENT_TYPE: production
+          PYTHONUNBUFFERED: 1
+        run: |
+          zdp-dbt-cloud update-environment \
+            --account-id "$ACCOUNT_ID" \
+            --project-id "$PROJECT_ID" \
+            --env-name "$DBT_ENV_NAME" \
+            --env-deployment-type "$DBT_ENV_DEPLOYMENT_TYPE" \
+            --custom-branch "$RELEASE_TAG" \
+            --use-custom-branch
+
+      - name: Run dbt Cloud job
+        if: ${{ inputs.is_dbt_core_repo }}
+        id: run_dbt_parse_job
+        env:
+          ACCOUNT_ID: ${{ vars.DBT_CLOUD_ACCOUNT_ID }}
+          PROJECT_ID: ${{ vars.DBT_CLOUD_PROJECT_ID }}
+          RELEASE_TAG: ${{ steps.create_tag.outputs.tag_name || needs.check-release.outputs.release_tag }}
+          DBT_ENV_NAME: prod
+          DBT_ENV_DEPLOYMENT_TYPE: production
+          JOB_NAME: prod_dbt_parse
+          JOB_CAUSE: "Deploy ${{ steps.create_tag.outputs.tag_name || needs.check-release.outputs.release_tag }}"
+          PYTHONUNBUFFERED: 1
+        run: |
+          zdp-dbt-cloud run-job \
+            --account-id "$ACCOUNT_ID" \
+            --project-id "$PROJECT_ID" \
+            --env-name "$DBT_ENV_NAME" \
+            --env-deployment-type "$DBT_ENV_DEPLOYMENT_TYPE" \
+            --job-name "$JOB_NAME" \
+            --job-cause "$JOB_CAUSE"
+
+  update-manifest:
+    name: Update dbt Cloud manifest
+    runs-on: [self-hosted,zendesk-stable]
+    needs: [check-release, deploy_to_dbt_cloud]
+    if: ${{ ! inputs.is_dbt_core_repo }}
+    env:
+      USER: zd-svc-zdp-dbt-admin
+      EMAIL: zd-svc-zdp-dbt-admin@zendesk.com
+      DBT_CLOUD_ACCOUNT_ID: ${{ vars.DBT_CLOUD_ACCOUNT_ID }}
+      DBT_CLOUD_PROJECT_ID: ${{ vars.DBT_CLOUD_PROJECT_ID }}
+      PROJECT: ${{ github.event.repository.name }}
+
+    permissions: write-all
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Get DBT Admin Git Token
+        uses: zendesk/zdp_cloud_dbt_template/.github/actions/load_dbt_admin_git_token@main
+        with:
+          aws_account_id: 265144930961
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+
+      - name: Configure DBT Cloud API Credentials
+        uses: ./.github/actions/load_credentials_from_aws_into_env
+        with:
+          aws_account_id: 265144930961 # AWS Production account ID
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+          parameter_name: "zdp.dbt_cloud_api"
+
+      - uses: actions/checkout@v5
+        name: Checkout uv.lock
+        with:
+          repository: zendesk/zdp_manage_dbt
+          ref: ${{ env.ZDP_MANAGE_DBT_VERSION }}
+          path: zdp_manage_dbt
+          token: ${{ env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN }}
+          sparse-checkout:
+            uv.lock
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          pyproject-file: "zdp_manage_dbt/pyproject.toml"
+
+      - name: Install package zdp_manage_dbt
+        env:
+          ZDP_MANAGE_DBT_VERSION: ${{ env.ZDP_MANAGE_DBT_VERSION }}
+        run: |
+          uv tool install "git+https://${{env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN}}@github.com/zendesk/zdp_manage_dbt@${ZDP_MANAGE_DBT_VERSION}"
+
+      - name: Create working folders folder
+        shell: "bash"
+        run: |
+          mkdir -p dbt/target
+          mkdir -p dbt_alation
+
+      - name: Download manifest from dbt cloud
+        uses: mathiasvr/command-output@v2.0.0
+        id: Download-Manifest
+        env:
+          ACCOUNT_ID: ${{ vars.DBT_CLOUD_ACCOUNT_ID }}
+          PROJECT_ID: ${{ vars.DBT_CLOUD_PROJECT_ID }}
+          DBT_ENV_NAME: prod
+          DBT_ENV_DEPLOYMENT_TYPE: production
+          ARTIFACT_NAME: "manifest.json"
+          JOB_NAME: "prod_dbt_parse"
+          JOB_CAUSE: "Deploy ${{ needs.check-release.outputs.release_tag }}"
+        with:
+            run: |
+               zdp-dbt-cloud run-job-and-download-artifact \
+                --account-id "$ACCOUNT_ID" \
+                --project-id "$PROJECT_ID" \
+                --env-name "$DBT_ENV_NAME" \
+                --env-deployment-type "$DBT_ENV_DEPLOYMENT_TYPE" \
+                --artifact-name "manifest.json" \
+                --artifact-name "catalog.json" \
+                --job-name "$JOB_NAME" \
+                --job-cause "$JOB_CAUSE" \
+                --target-path "dbt/target"
+
+      - name: "Configure AWS credentials"
+        uses: "aws-actions/configure-aws-credentials@v5"
+        env:
+          AWS_ACCOUNT_ID: 397798512563 # AWS Staging account ID
+          AWS_REGION: us-west-2
+        with:
+          role-to-assume: "arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/github-action/${{ github.event.repository.name }}-ci-role-gha-assumerole"
+          aws-region: "${{ env.AWS_REGION }}"
+
+      - name: "Get Alation credentials"
+        shell: "bash"
+        run: |-
+          parameter_name="/github/connections/zdp.alation.prod"
+          ALATION_TOKEN=$(aws ssm get-parameters --with-decryption --name $parameter_name --query "Parameters[0].Value" --output text)
+          # Mask the value in logs
+          echo "::add-mask::$ALATION_TOKEN"
+          echo "ALATION_TOKEN=$ALATION_TOKEN" >> $GITHUB_ENV
+
+      - name: Prepare artifacts for upload to Alation
+        run: |
+          cp dbt/target/manifest.json dbt_alation/manifest.json
+          cp dbt/target/catalog.json dbt_alation/catalog.json
+
+      - name: Upload DBT Alation artifacts to GitHub
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: dbt-alation-artifacts
+          path: |
+            dbt_alation/manifest.json
+            dbt_alation/catalog.json
+          retention-days: 3
+
+      - name: Upload manifest to Alation
+        shell: bash
+        run: |
+          dbt_staging_url="https://catalog-schema-ingestion.internaltools-staging-use1-chef.zende.sk/api/trigger-ingestion-dbt"
+          dbt_production_url="https://catalog-schema-ingestion.internaltools-production-use1-chef.zende.sk/api/trigger-ingestion-dbt"
+
+          send_dbt_files() {
+            local dbt_url=$1
+            echo "Processing manifest file: $MANIFEST_FILE"
+            sources=$(echo $SOURCES | sed -e 's/zendesk-//gI' -e 's/-staging//gI' | perl -p -e "s/,/\",\"/g" | sed 's/^/[\"/g' | sed 's/$/\"]/g')
+            echo "sources: $sources"
+            MANIFEST=$(cat "$MANIFEST_FILE" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
+            CATALOG=$(cat "$CATALOG_FILE" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
+            BODY='{"dbtmanifest": {"project": "'"$PROJECT"'", "sources": '"$sources"',  "manifest": '"$MANIFEST"'}, "dbtcatalog": {"catalog": '"$CATALOG"'}}'
+            echo "$BODY" > "file.json"
+            result=$(curl -s -w "\n%{http_code}" --fail -X POST -H "Authorization: Bearer $ALATION_TOKEN" -H 'content-type: application/json; charset=ISO-8859-1' \
+            --data "@file.json" "$dbt_url")
+            echo "DBT upload result is : $result"
+          }
+          send_dbt_files $dbt_staging_url
+          send_dbt_files $dbt_production_url
+        env:
+          SOURCES: ${{ vars.DBT_SNOWFLAKE_ACCOUNT }}
+          MANIFEST_FILE: dbt_alation/manifest.json
+          CATALOG_FILE: dbt_alation/catalog.json
+          PROJECT: ${{ github.event.repository.name }}
+
+      - name: Checkout dbt-assets branch
+        id: dbt-assets-branch
+        uses: actions/checkout@v5
+        with:
+          ref: dbt-assets
+          path: orphaned-branch
+          token: ${{ env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN }}
+        continue-on-error: true
+
+      - name: Checkout
+        if: steps.dbt-assets-branch.outcome == 'failure'
+        uses: actions/checkout@v5
+        with:
+          clean: False
+          path: orphaned-branch
+          token: ${{ env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN }}
+
+      - name: Create dbt-asset branch
+        if: steps.dbt-assets-branch.outcome == 'failure'
+        working-directory: orphaned-branch
+        run: |
+          git switch --orphan dbt-assets
+          git commit --allow-empty -m "Initial commit on orphan branch"
+          git push --set-upstream origin dbt-assets
+          mkdir -p src/production_manifest/
+
+      - name: Copy dbt assets to prod location
+        run: |
+          cp dbt/target/manifest.json orphaned-branch/src/production_manifest/
+
+      - name: Push dbt-assets branch
+        id: push-dbt-assets
+        working-directory: orphaned-branch
+        run: |
+          git add -f src/production_manifest/manifest.json
+          if [ "$(git status --porcelain)" ]
+          then
+            git commit -m "Update dbt assets"
+            git push
+            echo "Pushed dbt assets"
+            export sha=$(git rev-parse HEAD)
+            echo "assets_sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Set commit status
+        uses: actions/github-script@v8
+        with:
+          script: |
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: "${{ steps.push-dbt-assets.outputs.assets_sha }}",
+              state: "success",
+              target_url: "${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.event.workflow_run.head_branch }}",
+              description: "${{ github.event.workflow_run.head_sha }}",
+              context: "Release SHA"
+            });
+
+  slack:
+    name: Notify on failure
+    if: always() && vars.SLACK_CHANNEL_FOR_REPO
+    runs-on: [self-hosted,zendesk-stable]
+    needs: [check-release, deploy_to_dbt_cloud, update-manifest]
+    steps:
+      - name: Post Slack result message
+        if: contains(needs.*.result, 'failure')
+        uses: zendesk/slack-post-msg@v1
+        with:
+          channel: ${{ vars.SLACK_CHANNEL_FOR_REPO }}
+          slack-auth-token: ${{ secrets.ORG_SLACK_TOKEN }}
+          status: failure
+          custom-message: The DBT Cloud release failed. Please check the GitHub workflow logs for details.
+          notify-actor: true

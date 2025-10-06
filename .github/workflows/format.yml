@@ -1,0 +1,78 @@
+name: Format
+
+on:
+  workflow_call:
+
+
+jobs:
+  sql_format:
+    name: SQL Format
+    runs-on: [self-hosted, zendesk-stable]
+    permissions: write-all
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Get DBT Admin Git Token
+        uses: ./.github/actions/load_dbt_admin_git_token
+        with:
+          aws_account_id: 397798512563
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.head_ref }}
+          token: ${{ env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN }}
+          fetch-depth: 0
+
+      - name: Get all changed SQL files
+        id: changed-files-sql
+        uses: tj-actions/changed-files@v46
+        with:
+          files_yaml: |
+            sql:
+              - '**.sql'
+
+      - name: Setup UV
+        if: steps.changed-files-sql.outputs.sql_any_changed == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: sqlfmt
+        if: steps.changed-files-sql.outputs.sql_any_changed == 'true'
+        shell: bash
+        run: |
+          echo "List files that have changed: ${{ steps.changed-files-sql.outputs.sql_all_changed_files }}"
+          uvx --from 'shandy-sqlfmt[jinjafmt]~=0.23.0' sqlfmt --verbose --no-color ${{ steps.changed-files-sql.outputs.sql_all_changed_files }}
+
+          git config --global --add safe.directory '*'
+          SQL_FORMATTED=$(git diff --name-only);
+          PREV_COMMIT_MESSAGE=$(git log --pretty=%B -n 1 ${{ github.event.pull_request.head.sha }});
+
+          echo "STAGED_FILES_SQL=$(printf '%s\n' $SQL_FORMATTED | xargs)" >> "$GITHUB_ENV"
+          {
+              echo 'PREV_COMMIT_MESSAGE<<EOF'
+              echo "${PREV_COMMIT_MESSAGE}"
+              echo 'EOF'
+          } >> "$GITHUB_ENV"
+
+      - name: Check for endless loop
+        if: env.STAGED_FILES_SQL != '' && env.PREV_COMMIT_MESSAGE == 'Automatic commit - Applying sqlfmt changes'
+        run: |
+          echo "::error::Endless loop detected. Exiting with error. Please check files: $STAGED_FILES_SQL, solve the issue with sqlfmt locally, and push the changes again."
+          exit 1
+
+      - name: Add formatted sql files back to repo
+        if: env.STAGED_FILES_SQL != ''
+        uses: zendesk/git-auto-commit-action@v5
+        with:
+          commit_message: Automatic commit - Applying sqlfmt changes
+          file_pattern: ${{ env.STAGED_FILES_SQL }}
+
+      - name: Failing if changes
+        if: env.STAGED_FILES_SQL != ''
+        run: |
+          echo "::error::Some files were formatted. Failing here."
+          exit 1

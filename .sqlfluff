@@ -1,0 +1,67 @@
+[sqlfluff]
+verbose = 0
+dialect = snowflake
+templater = jinja
+rules = None
+exclude_rules = AL07,ST07,AM02,ST06,AM03,AM04,RF06,RF05,CV03,AL09
+output_line_length = 200
+max_line_length = 200
+runaway_limit = 100
+ignore = templating,parsing
+ignore_templated_areas = True
+large_file_skip_char_limit = 0
+large_file_skip_byte_limit = 0
+warnings = LT01
+fix_even_unparsable = False
+
+[sqlfluff:indentation]
+indent_unit = space
+tab_space_size = 4
+
+[sqlfluff:templater]
+unwrap_wrapped_queries = True
+
+[sqlfluff:rules]
+allow_scalar = True
+single_table_references = unqualified
+
+[sqlfluff:rules:layout.indent]
+indented_joins = False
+template_blocks_indent = True
+
+[sqlfluff:rules:layout.long_lines]
+ignore_comment_lines = True
+
+# Keyword identifiers
+[sqlfluff:rules:references.keywords]
+unquoted_identifiers_policy = none
+
+# Function names
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.identifiers]
+extended_capitalisation_policy = lower
+
+# Null & Boolean Literals
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = lower
+
+# By default, allow subqueries in from clauses, but not join clauses.
+[sqlfluff:rules:structure.subquery]
+forbid_subquery_in = join
+
+# Consistent syntax to count all rows
+[sqlfluff:rules:convention.count_rows]
+prefer_count_1 = False
+
+# Enforce table alias lengths in from clauses and join conditions.
+[sqlfluff:rules:aliasing.length]
+min_alias_length = 3
+
+# Jinja Templater
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True

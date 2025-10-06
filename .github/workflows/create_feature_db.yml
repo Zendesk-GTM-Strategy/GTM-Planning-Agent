@@ -1,0 +1,48 @@
+name: Create Feature DB
+
+on:
+  create:
+  workflow_dispatch:
+
+jobs:
+  create-feature-db:
+    if: ${{ contains(github.ref, 'refs/heads/feature/') && github.ref_type == 'branch' }}
+    name: Create Feature DB
+    runs-on: [ self-hosted, zendesk-stable ]
+    permissions:
+      id-token: write
+      contents: read
+    timeout-minutes: 12
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ vars.DBT_SNOWFLAKE_ACCOUNT }}
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.master_branch }}
+
+      - name: Feature DB Name
+        id: feature_db_name
+        uses: ./.github/actions/get_feature_db_name
+        with:
+          branch_name: ${{ github.ref_name }}
+          snowflake_account: ${{ env.SNOWFLAKE_ACCOUNT }}
+
+      - name: Configure ZDM Credentials
+        uses: ./.github/actions/load_credentials_from_aws_into_env
+        with:
+          aws_account_id: 397798512563
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+          parameter_name: "zdp.zdm.${{ steps.feature_db_name.outputs.snowflake_account_type }}_shared_sandboxes"
+
+      - name: Create Feature DB
+        uses: ./.github/actions/create_sandbox
+        with:
+          sandbox_name: ${{ steps.feature_db_name.outputs.feature_db_name }}
+          snowflake_account_type: ${{ steps.feature_db_name.outputs.snowflake_account_type }}
+          snowflake_account: ${{ env.SNOWFLAKE_ACCOUNT }}
+          zdm_token: ${{ env.ZDM_TOKEN }}
+          github_username: ${{ github.actor }}
+          sandbox_type: feature
+          project_name: ${{ github.event.repository.name }}

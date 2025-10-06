@@ -1,0 +1,54 @@
+name: "Drop Sandbox"
+description: "Drop a sandbox for dbt CI and development."
+
+inputs:
+  sandbox_name:
+    description: "dbt profiles folder name"
+    required: true
+  snowflake_account_type:
+    required: true
+  zdm_token:
+    required: true
+  github_username:
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Delete Sandbox
+      uses: actions/github-script@v8
+      env:
+        SANDBOX_NAME: ${{ inputs.sandbox_name}}
+        SNOWFLAKE_ACCOUNT_TYPE: ${{ inputs.snowflake_account_type }}
+        ZDM_TOKEN: ${{ inputs.ZDM_TOKEN }}
+        GITHUB_USERNAME: ${{ inputs.github_username }}
+      with:
+        script: |
+          const subdomain = process.env.SNOWFLAKE_ACCOUNT_TYPE === "prod" ? "" : "staging-";
+          const sandbox_name = process.env.SANDBOX_NAME.toUpperCase();
+          const githubUsername = process.env.GITHUB_USERNAME;
+          const url = `https://datastores.${subdomain}zende.sk/api/v1/zsm/sandboxv2/${sandbox_name}`;
+
+          const body = githubUsername ? { githubUserName: githubUsername } : {};
+          const response = await fetch(url, {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${process.env.ZDM_TOKEN}`
+            },
+            body: JSON.stringify(body)
+          });
+
+          if (!response.ok) {
+              const resBody = await response.json().catch(() => ({}));
+              core.setFailed(`API call failed: HTTP ${response.status} - ${resBody.message || response.statusText}`);
+              return;
+          }
+
+          console.log('Sandbox deleted successfully');
+          core.summary
+            .addHeading('Sandbox deleted', '3')
+            .addRaw(`Sandbox ${sandbox_name} deleted successfully`)
+            .write();
+          return;

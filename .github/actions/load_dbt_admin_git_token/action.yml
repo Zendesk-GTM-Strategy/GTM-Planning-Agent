@@ -1,0 +1,35 @@
+name: Retrieve Github DBT Admin Token
+description: |
+  Stored in AWS SSM path: /github/connections/zd-svc-zdp-dbt-admin-git-token
+
+inputs:
+  aws_account_id:
+    required: true
+    description: AWS Account ID
+  aws_region:
+    required: true
+    description: AWS Region
+  repository_name:
+    required: true
+    description: repository name
+
+runs:
+  using: "composite"
+  steps:
+    - name: "Configure AWS credentials"
+      uses: "zendesk/configure-aws-credentials@v4"
+      with:
+        role-to-assume: "arn:aws:iam::${{ inputs.aws_account_id }}:role/github-action/${{ inputs.repository_name }}-ci-role-gha-assumerole"
+        aws-region: "${{ inputs.aws_region }}"
+
+    - name: "Get Git Token"
+      shell: "bash"
+      run: |-
+        parameter_name="/github/connections/zd-svc-zdp-dbt-admin-git-token"
+        ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN=$(aws ssm get-parameters --with-decryption --name $parameter_name --query "Parameters[0].Value" --output text)
+        if [ "$ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN" = None ]; then
+          echo 'ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN is empty'
+          exit 1;
+        fi
+        echo "::add-mask::$ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN"
+        echo "ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN=$ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN" >> $GITHUB_ENV

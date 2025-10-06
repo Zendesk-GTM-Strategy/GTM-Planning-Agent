@@ -1,0 +1,128 @@
+# Name your project! Project names should contain only lowercase characters
+# and underscores. A good package name should reflect your organization's
+# name or the intended use of these models
+name: "cloud_template"
+version: "1.0.0"
+
+dbt-cloud:
+  project-id: 70437463655459
+
+# This setting configures which "profile" dbt uses for this project.
+profile: "dbt-profile"
+
+# These configurations specify where dbt should look for different types of files.
+# The `model-paths` config, for example, states that models in this project can be
+# found in the "models/" directory. You probably won't need to change these!
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:  # directories to be removed by `dbt clean`
+  - target
+  - dbt_packages
+
+# Adding meta information to each query for cost and usage analisys
+query-comment:
+  comment: "{{ zdp_dbt_utils.get_query_comment(node) }}"
+  append: true  # Snowflake removes prefixed comments.
+
+dispatch:
+  - macro_namespace: "dbt"
+    search_order:
+      - cloud_template
+      - zdp_dbt_utils
+      - dbt_project_evaluator
+      - dbt
+
+# Configuring models
+# Full documentation: https://docs.getdbt.com/docs/configuring-models
+
+seeds:
+  +copy_grants: true
+  +persist_docs:
+    relation: true
+    columns: true
+  cloud_template:
+    +tags: ["dbt:cloud_template"]
+    +database: "functional"
+    +schema: "delme"
+    +pre-hook:
+      - "use warehouse {{ zdp_dbt_utils.get_virtual_warehouse_name() }}"
+    +warehouse_size: "xs"
+    dbt_project_evaluator_exceptions:
+      +database: "formatted"
+      +schema: "dbt_project_evaluator"
+      +enabled: "{{ true if target.name in ('local', 'ci') else false }}"
+  dbt_project_evaluator:
+    +database: "formatted" # We get error without it
+    +enabled: false # Disable seeds from package, because we use custom exception seed
+
+
+# In this example config, we tell dbt to build all models in the example/
+# directory as views. These settings can be overridden in the individual model
+# files using the `{{ config(...) }}` macro.
+models:
+  +copy_grants: true
+  +persist_docs:
+    relation: true
+    columns: true
+  cloud_template:
+    +tags: ["dbt:cloud_template"]
+    +database: "functional"
+    +schema: "delme"
+    +pre-hook:
+      - "use warehouse {{ zdp_dbt_utils.get_virtual_warehouse_name() }}"
+    +warehouse_size: "xs"
+    example:
+      +materialized: "view"
+  dbt_project_evaluator:
+    +database: "formatted"
+    +schema: "dbt_project_evaluator"
+    # It should not execute on prod
+    +enabled: "{{ true if target.name in ('local', 'ci') else false }}"
+    marts:
+      structure:
+        +enabled: false
+      tests:
+        +enabled: false
+      governance:
+        # We don't use contracts
+        fct_public_models_without_contract:
+          +enabled: false
+      dag:
+        # Because of custom source freshness
+        fct_source_fanout:
+          +enabled: false
+
+snapshots:
+  +copy_grants: true
+  +persist_docs:
+    relation: true
+    columns: true
+  cloud_template:
+    +tags: ["dbt:cloud_template"]
+    +database: "functional"
+    +pre-hook:
+      - "use warehouse {{ zdp_dbt_utils.get_virtual_warehouse_name() }}"
+    +warehouse_size: "xs"
+    +dbt_valid_to_current: "to_date('9999-12-31')"
+
+data_tests:
+  +database: "functional"
+  +schema: "delme"
+  dbt_project_evaluator:
+    +schema: "dbt_project_evaluator"
+    +severity: "{{ env_var('DBT_PROJECT_EVALUATOR_SEVERITY', 'warn') }}"
+
+
+on-run-end:
+  - "{{ dbt_project_evaluator.print_dbt_project_evaluator_issues(format='table') }}"
+
+vars:
+  dbt_project_evaluator:
+    documentation_coverage_target: 50
+    test_coverage_target: 50
+    exclude_packages: ["all"]

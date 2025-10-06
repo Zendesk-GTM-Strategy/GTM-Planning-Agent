@@ -1,0 +1,60 @@
+name: Lint
+
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sql_lint:
+    name: SQL Lint
+    runs-on: [self-hosted, zendesk-stable]
+    permissions: write-all
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Get DBT Admin Git Token
+        uses: ./.github/actions/load_dbt_admin_git_token
+        with:
+          aws_account_id: 397798512563
+          aws_region: us-west-2
+          repository_name: ${{ github.event.repository.name }}
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.head_ref }}
+          token: ${{ env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN }}
+          fetch-depth: 0
+
+      - name: Get all changed SQL files
+        id: changed-files-sql
+        uses: tj-actions/changed-files@v46
+        with:
+          files_yaml: |
+            sql:
+              - '**.sql'
+
+      - name: Setup UV
+        if: steps.changed-files-sql.outputs.sql_any_changed == 'true'
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: sqlfluff
+        if: steps.changed-files-sql.outputs.sql_any_changed == 'true'
+        shell: bash
+        run: |
+          echo "List files that have changed: ${{ steps.changed-files-sql.outputs.sql_all_changed_files }}"
+          uvx --from 'sqlfluff~=3.2.0' sqlfluff lint --format github-annotation --nofail --annotation-level failure ${{ steps.changed-files-sql.outputs.sql_all_changed_files }} > annotations.json
+
+      - id: annotate
+        uses: yuzutech/annotations-action@v0.5.0
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          input: ./annotations.json
+          title: SQL Lint
+          ignore-unauthorized-error: true
+          ignore-missing-file: true

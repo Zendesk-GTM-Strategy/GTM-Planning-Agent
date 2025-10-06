@@ -1,0 +1,166 @@
+name: "Create Sandbox"
+description: "Create a sandbox for dbt CI and development."
+
+inputs:
+  sandbox_name:
+    description: "dbt profiles folder name"
+    required: true
+  snowflake_account_type:
+    required: true
+  snowflake_account:
+    required: true
+  zdm_token:
+    required: true
+  github_username:
+    required: true
+  project_name:
+    description: "The name of the project. Defaults to the repository name."
+    required: false
+    default: ${{ github.event.repository.name }}
+  sandbox_type:
+    description: "Type of the shared sandbox: 'ci' or 'feature'. When 'ci' only the CI user will have access to the sandbox."
+    required: false
+    options:
+      - "feature"
+      - "ci"
+    default: "feature" # Options: feature, ci
+
+outputs:
+  database_name:
+    description: "The name of the created database."
+    value: ${{ inputs.sandbox_name }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Create Feature DB
+      uses: actions/github-script@v8
+      env:
+        FEATURE_DB_NAME: ${{ inputs.sandbox_name }}
+        SNOWFLAKE_ACCOUNT_TYPE: ${{ inputs.snowflake_account_type }}
+        SNOWFLAKE_ACCOUNT: ${{ inputs.snowflake_account }}
+        ZDM_TOKEN: ${{ inputs.zdm_token }}
+        GITHUB_USERNAME: ${{ inputs.github_username }}
+        SANDBOX_TYPE: ${{ inputs.sandbox_type }}
+        PROJECT_NAME: ${{ inputs.project_name }}
+      with:
+        script: |
+          function waitFor(wait_time) {
+            wait_time = wait_time * 1000;
+            return new Promise(resolve => setTimeout(resolve, wait_time));
+          }
+
+          async function waitForProvisioning(featureDbName, api_url, headers, wait_s=15) {
+            let provisioned = false;
+            while (!provisioned) {
+              const get_url = `${api_url}/${featureDbName}`;
+              const statusResponse = await fetch(get_url, {
+                method: 'GET',
+                headers: headers
+              });
+
+              if (!statusResponse.ok) {
+                console.warn(`Failed to fetch sandbox status: HTTP ${statusResponse.status}`);
+                await waitFor(wait_s);
+                continue;
+              }
+
+              const statusBody = await statusResponse.json();
+              if (statusBody.items.provisioned === true) {
+                provisioned = true;
+                console.log(`Sandbox ${featureDbName} is provisioned.`);
+                break;
+              }
+
+              console.log(`Sandbox ${featureDbName} not yet provisioned. Waiting ${wait_s} seconds...`);
+              await waitFor(wait_s);
+            }
+          }
+
+          const subdomain = process.env.SNOWFLAKE_ACCOUNT_TYPE === "prod" ? "" : "staging-";
+          const base_url = `https://datastores.${subdomain}zende.sk`;
+          const sandbox_url = `${base_url}/api/v1/zsm/sandboxv2`;
+
+          const featureDbName = process.env.FEATURE_DB_NAME.toUpperCase();
+          const githubUsername = process.env.GITHUB_USERNAME;
+          const projectName = process.env.PROJECT_NAME
+          const snowflake_account_cleaned = process.env.SNOWFLAKE_ACCOUNT.toLowerCase().replace(/zendesk[-_]/g, '').replace(/[-_]staging/, '');
+          core.setOutput('database_name', featureDbName);
+
+          const headers = {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${process.env.ZDM_TOKEN}`
+          };
+
+          create_payload = {
+              name: featureDbName,
+              githubUserName: githubUsername,
+              dbtWarehousesAllowed: true,
+              snowflakeAccounts: [snowflake_account_cleaned]
+          };
+
+          if (process.env.SANDBOX_TYPE === 'ci') {
+            console.log('Creating sandbox for CI');
+            create_payload = {
+              ...create_payload,
+              ciUserAccess: true
+            };
+          } else {
+            console.log('Creating sandbox for feature development');
+            create_payload = {
+              ...create_payload,
+              dbtCloudProjectName: projectName
+            };
+          }
+
+          const create_response = await fetch(sandbox_url, {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify(create_payload)
+          });
+
+          if (!create_response.ok) {
+            let create_res_body = {};
+            try {
+              create_res_body = await create_response.json();
+            } catch (err) {
+              console.error('Failed to parse error response as JSON:', err);
+              create_res_body = { message: 'Failed to parse error response as JSON. Body: ' + await create_response.text() };
+            }
+
+            if (
+              create_response.status === 400 &&
+              create_res_body.message &&
+              create_res_body.message.includes('sandbox with the same name already exists in active state owned by you')
+            ) {
+              console.log('Sandbox already exists');
+              if (process.env.SANDBOX_TYPE === 'feature') {
+                await core.summary
+                  .addHeading('Sandbox Creation', '3')
+                  .addRaw(`Sandbox with the name ${featureDbName} already exists, and it's owned by you. If you want to delete it, please use `)
+                  .addLink('ZDM UI', `${base_url}/ui/snowflake/sandboxes/${featureDbName}`)
+                  .write();
+              }
+              console.warn(`API call returned HTTP 400: ${create_res_body.message || create_res_body.cause}`);
+              await waitForProvisioning(featureDbName, sandbox_url, headers);
+              return;
+            } else {
+              await core.summary
+                .addHeading('Sandbox Creation Failed', '3')
+                .addRaw(`Failed to create sandbox with the name ${featureDbName}.`)
+                .addRaw(`HTTP ${create_response.status} - ${create_res_body.message || create_res_body.cause}`)
+                .write();
+
+              core.setFailed(`API call failed: HTTP ${create_response.status} - ${create_res_body.message || create_res_body.cause}`);
+              return;
+            }
+          }
+
+          await waitForProvisioning(featureDbName, sandbox_url, headers);
+
+          console.log('Sandbox created successfully');
+          await core.summary
+            .addHeading('Sandbox Creation', '3')
+            .addRaw(`Sandbox with the name ${featureDbName} created successfully.`, true)
+            .addLink('ZDM UI', `${base_url}/ui/snowflake/sandboxes/${featureDbName}`)
+            .write();
