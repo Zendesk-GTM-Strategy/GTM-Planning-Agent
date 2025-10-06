@@ -31,7 +31,7 @@ jobs:
 
       - name: Get all changed SQL files
         id: changed-files-sql
-        uses: tj-actions/changed-files@v46
+        uses: tj-actions/changed-files@v47
         with:
           files_yaml: |
             sql:
