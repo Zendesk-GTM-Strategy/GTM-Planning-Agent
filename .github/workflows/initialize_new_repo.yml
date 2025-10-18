@@ -119,7 +119,7 @@ jobs:
 
       - name: Add files back to repo
         id: commit_changes
-        uses: zendesk/git-auto-commit-action@v5
+        uses: zendesk/git-auto-commit-action@v7
         with:
           branch: ${{ env.HEAD_BRANCH }}
           create_branch: true
@@ -214,7 +214,7 @@ jobs:
 
       - name: "Add files back to repo"
         id: "commit_changes"
-        uses: "zendesk/git-auto-commit-action@v5"
+        uses: "zendesk/git-auto-commit-action@v7"
         with:
           repository: "${{ env.ZIG_REPO }}"
           branch: "add-repo-${{ github.event.repository.name }}"
@@ -286,7 +286,7 @@ jobs:
 
       - name: "Add files back to repo"
         id: "commit_changes"
-        uses: "zendesk/git-auto-commit-action@v5"
+        uses: "zendesk/git-auto-commit-action@v7"
         with:
           repository: "${{ env.GITHUB_OIDC_ROLES_REPO }}"
           branch: "add-repo-${{ github.event.repository.name }}-to-zdp-production"
@@ -365,7 +365,7 @@ jobs:
 
       - name: "Add files back to repo"
         id: "commit_changes"
-        uses: "zendesk/git-auto-commit-action@v5"
+        uses: "zendesk/git-auto-commit-action@v7"
         with:
           repository: "${{ env.SNOW_COST_REPO }}"
           branch: "add-repo-${{ github.event.repository.name }}"
