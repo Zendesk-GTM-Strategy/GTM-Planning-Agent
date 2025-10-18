@@ -66,7 +66,7 @@ jobs:
 
       - name: Add formatted sql files back to repo
         if: env.STAGED_FILES_SQL != ''
-        uses: zendesk/git-auto-commit-action@v5
+        uses: zendesk/git-auto-commit-action@v7
         with:
           commit_message: Automatic commit - Applying sqlfmt changes
           file_pattern: ${{ env.STAGED_FILES_SQL }}
