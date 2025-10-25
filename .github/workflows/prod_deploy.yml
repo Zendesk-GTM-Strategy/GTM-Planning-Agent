@@ -294,7 +294,7 @@ jobs:
           cp dbt/target/catalog.json dbt_alation/catalog.json
 
       - name: Upload DBT Alation artifacts to GitHub
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         continue-on-error: true
         with:
           name: dbt-alation-artifacts
