@@ -78,7 +78,7 @@ jobs:
             core.setOutput('sandbox_db_name', `_CI_CLOUD_${process.env.DBT_CLOUD_PROJECT_ID}_${pr_number}`)
             core.setOutput('sandbox_db_role', `_CI_CLOUD_${process.env.DBT_CLOUD_PROJECT_ID}_${pr_number}_ROLE`)
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           ref: ${{ steps.resolve-git-branch.outputs.head_ref }}
@@ -129,7 +129,7 @@ jobs:
       AWS_ACCOUNT_ID: 397798512563
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Get DBT Admin Git Token
         uses: ./.github/actions/load_dbt_admin_git_token
@@ -146,7 +146,7 @@ jobs:
           repository_name: ${{ github.event.repository.name }}
           parameter_name: "zdp.dbt_cloud_api"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         name: Checkout uv.lock
         with:
           repository: zendesk/zdp_manage_dbt

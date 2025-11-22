@@ -11,7 +11,7 @@ jobs:
     permissions: write-all
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Get DBT Admin Git Token
         uses: ./.github/actions/load_dbt_admin_git_token
@@ -20,7 +20,7 @@ jobs:
           aws_region: us-west-2
           repository_name: ${{ github.event.repository.name }}
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.head_ref }}
           token: ${{ env.ZD_SVC_ZDP_DBT_ADMIN_GIT_TOKEN }}

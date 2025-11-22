@@ -83,7 +83,7 @@ jobs:
           echo "GITHUB_PAT=$GITHUB_PAT" >> $GITHUB_ENV
 
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
         with:
           ref: ${{ env.BASE_BRANCH }}
           token: ${{ env.GITHUB_PAT }}
@@ -193,7 +193,7 @@ jobs:
 
       - name: Checkout ${{ env.ZIG_REPO }}
         id: checkout_astro_repo
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
         with:
           repository: ${{ env.ZIG_REPO }}
           path: ${{ env.ZIG_REPO }}
@@ -265,7 +265,7 @@ jobs:
 
       - name: Checkout github-oidc-roles
         id: checkout_github_oidc_roles
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
         with:
           repository: ${{ env.GITHUB_OIDC_ROLES_REPO }}
           path: ${{ env.GITHUB_OIDC_ROLES_REPO }}
@@ -339,7 +339,7 @@ jobs:
 
       - name: Checkout ${{ env.SNOW_COST_REPO }}
         id: checkout_astro_repo
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
         with:
           repository: ${{ env.SNOW_COST_REPO }}
           path: ${{ env.SNOW_COST_REPO }}

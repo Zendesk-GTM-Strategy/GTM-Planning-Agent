@@ -31,7 +31,7 @@ jobs:
       release_tag: ${{ steps.check_release.outputs.release_tag }}
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Check Release
         uses: actions/github-script@v8
@@ -82,7 +82,7 @@ jobs:
           aws_region: us-west-2
           repository_name: ${{ github.event.repository.name }}
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         name: Checkout the latest release
         with:
           ref: ${{ needs.check-release.outputs.release_tag }}
@@ -95,7 +95,7 @@ jobs:
           repository_name: ${{ github.event.repository.name }}
           parameter_name: "zdp.dbt_cloud_api"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         name: Checkout uv.lock
         with:
           repository: zendesk/zdp_manage_dbt
@@ -202,7 +202,7 @@ jobs:
     permissions: write-all
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Get DBT Admin Git Token
         uses: zendesk/zdp_cloud_dbt_template/.github/actions/load_dbt_admin_git_token@main
@@ -219,7 +219,7 @@ jobs:
           repository_name: ${{ github.event.repository.name }}
           parameter_name: "zdp.dbt_cloud_api"
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         name: Checkout uv.lock
         with:
           repository: zendesk/zdp_manage_dbt
@@ -332,7 +332,7 @@ jobs:
 
       - name: Checkout dbt-assets branch
         id: dbt-assets-branch
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
         with:
           ref: dbt-assets
           path: orphaned-branch
@@ -341,7 +341,7 @@ jobs:
 
       - name: Checkout
         if: steps.dbt-assets-branch.outcome == 'failure'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
         with:
           clean: False
           path: orphaned-branch
