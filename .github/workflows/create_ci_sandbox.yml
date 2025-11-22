@@ -66,7 +66,7 @@ jobs:
       SANDBOX_GH_OWNER: ${{ needs.resolve-pr-details.outputs.pr_gh_owner || inputs.pr_gh_owner }}
       SNOWFLAKE_ACCOUNT: ${{ vars.DBT_SNOWFLAKE_ACCOUNT }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
         with:
           sparse-checkout: |
             .github
